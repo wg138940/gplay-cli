@@ -20,6 +20,7 @@ A fast, standalone command-line tool and interactive wizard written in Rust to *
 - 📜 **Smart Version Resolution**: Download by **version name** (e.g. `8.22.2`), **version code** (e.g. `173301`), or `latest` with automatic version suggestion fallback.
 - 📦 **Standard `.apks` Bundle Export**: Automatically packages Split APKs into `.apks` bundles saved directly in your current directory.
 - 📲 **Optional One-Step ADB Installation**: Seamlessly stream and install APKs or split bundles to connected devices with `gplay-cli install`.
+- 🌐 **Proxy Support**: Route all network traffic through HTTP, HTTPS, SOCKS5, or SOCKS5h (remote DNS) proxies via `--proxy` or standard proxy environment variables.
 - 🎨 **Interactive TUI**: Easy-to-use terminal wizard for quick searching, browsing versions, and downloading.
 
 ---
@@ -164,6 +165,52 @@ gplay-cli auth login --email "your_email@gmail.com" --token "oauth2_4/..."
 ```
 
 To switch back to anonymous mode at any time, run `gplay-cli auth logout` or `gplay-cli auth refresh`.
+
+#### 🌐 Proxy Support (HTTP / HTTPS / SOCKS5 / SOCKS5h)
+
+All network traffic (token dispenser, Google Play API, Exodus Privacy version lookup, and APK downloads — in both CLI and interactive modes) supports HTTP, HTTPS, SOCKS5, and SOCKS5h proxies:
+
+- **`socks5://`**: Resolves target hostnames locally before connecting through the proxy.
+- **`socks5h://`**: Resolves target hostnames remotely on the proxy server (recommended for Tor or avoiding local DNS leaks).
+
+Pass the global `--proxy <URL>` flag before or after any subcommand (with optional `user:pass@` authentication):
+
+```bash
+# HTTP proxy
+gplay-cli --proxy http://127.0.0.1:8080 search telegram
+
+# HTTPS proxy with authentication
+gplay-cli download org.thoughtcrime.securesms --proxy https://user:pass@proxy.example.com:8443
+
+# SOCKS5 proxy
+gplay-cli --proxy socks5://127.0.0.1:1080 info org.thoughtcrime.securesms
+
+# SOCKS5h proxy (remote DNS, e.g. Tor)
+gplay-cli --proxy socks5h://127.0.0.1:9050 download org.thoughtcrime.securesms
+
+# Interactive wizard through a proxy
+gplay-cli --proxy socks5h://127.0.0.1:9050
+```
+
+When `--proxy` is omitted, `gplay-cli` automatically honors standard environment variables (`HTTP_PROXY`/`http_proxy`, `HTTPS_PROXY`/`https_proxy`, `ALL_PROXY`/`all_proxy`, and `NO_PROXY`/`no_proxy`):
+
+```bash
+ALL_PROXY=socks5h://127.0.0.1:9050 gplay-cli search signal
+```
+
+Passing `--proxy` overrides `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY`, while still respecting `NO_PROXY`/`no_proxy`.
+
+##### Intercepting HTTPS Proxies (Caido, Burp Suite, mitmproxy, Corporate CAs)
+
+`gplay-cli` trusts both Mozilla root certificates and your OS trust store (macOS Keychain, Windows Cert Store, Linux system CAs / `SSL_CERT_FILE`). For local HTTPS inspection proxies whose CA is not installed system-wide, pass `--ca-cert <PATH>` (PEM or DER) or `-k` / `--insecure`:
+
+```bash
+# Trust a custom CA certificate (PEM or DER, e.g. Caido or Burp CA)
+gplay-cli --proxy http://127.0.0.1:8080 --ca-cert ./caido-ca.crt versions org.thoughtcrime.securesms
+
+# Skip TLS verification for local inspection proxies
+gplay-cli --proxy http://127.0.0.1:8080 -k search telegram
+```
 
 
 ## Project References

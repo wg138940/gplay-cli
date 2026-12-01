@@ -5,6 +5,7 @@ mod auth;
 mod cli;
 mod device;
 mod downloader;
+mod http;
 mod interactive;
 mod models;
 mod proto;
@@ -22,26 +23,31 @@ use std::path::{Path, PathBuf};
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let proxy = http::ProxyConfig::from_options(
+        cli.proxy.as_deref(),
+        cli.ca_cert.as_deref(),
+        cli.insecure,
+    )?;
 
     match cli.command {
-        Some(Commands::Search(args)) => handle_search(args).await,
-        Some(Commands::Info(args)) => handle_info(args).await,
-        Some(Commands::Versions(args)) => handle_versions(args).await,
-        Some(Commands::Download(args)) => handle_download(args).await,
-        Some(Commands::Install(args)) => handle_install(args).await,
-        Some(Commands::Auth(args)) => handle_auth(args).await,
-        Some(Commands::Interactive) | None => interactive::run_interactive().await,
+        Some(Commands::Search(args)) => handle_search(args, &proxy).await,
+        Some(Commands::Info(args)) => handle_info(args, &proxy).await,
+        Some(Commands::Versions(args)) => handle_versions(args, &proxy).await,
+        Some(Commands::Download(args)) => handle_download(args, &proxy).await,
+        Some(Commands::Install(args)) => handle_install(args, &proxy).await,
+        Some(Commands::Auth(args)) => handle_auth(args, &proxy).await,
+        Some(Commands::Interactive) | None => interactive::run_interactive(&proxy).await,
     }
 }
 
-async fn handle_search(args: SearchArgs) -> Result<()> {
+async fn handle_search(args: SearchArgs, proxy: &http::ProxyConfig) -> Result<()> {
     println!(
         "{}",
         format!("🔍 Searching Google Play for '{}'...", args.query).cyan()
     );
 
-    let auth_mgr = auth::AuthManager::default();
-    let play_client = api::GooglePlayApi::new(auth_mgr);
+    let auth_mgr = auth::AuthManager::new(None, None, proxy)?;
+    let play_client = api::GooglePlayApi::new(auth_mgr, proxy)?;
 
     let mut results = play_client.search(&args.query).await?;
 
@@ -108,14 +114,14 @@ async fn handle_search(args: SearchArgs) -> Result<()> {
     Ok(())
 }
 
-async fn handle_info(args: InfoArgs) -> Result<()> {
+async fn handle_info(args: InfoArgs, proxy: &http::ProxyConfig) -> Result<()> {
     println!(
         "{}",
         format!("📦 Fetching details for '{}'...", args.package_name).cyan()
     );
 
-    let auth_mgr = auth::AuthManager::default();
-    let play_client = api::GooglePlayApi::new(auth_mgr);
+    let auth_mgr = auth::AuthManager::new(None, None, proxy)?;
+    let play_client = api::GooglePlayApi::new(auth_mgr, proxy)?;
 
     let details = play_client.details(&args.package_name).await?;
 
@@ -141,13 +147,13 @@ async fn handle_info(args: InfoArgs) -> Result<()> {
     Ok(())
 }
 
-async fn handle_versions(args: VersionsArgs) -> Result<()> {
+async fn handle_versions(args: VersionsArgs, proxy: &http::ProxyConfig) -> Result<()> {
     println!(
         "{}",
         format!("📜 Fetching version history for '{}'...", args.package_name).cyan()
     );
 
-    let exodus_api = api::ExodusApi::new();
+    let exodus_api = api::ExodusApi::new(proxy)?;
     let versions = exodus_api.fetch_versions(&args.package_name).await?;
 
     if versions.is_empty() {
@@ -194,9 +200,9 @@ async fn handle_versions(args: VersionsArgs) -> Result<()> {
     Ok(())
 }
 
-async fn handle_download(args: DownloadArgs) -> Result<()> {
-    let auth_mgr = auth::AuthManager::default();
-    let play_client = api::GooglePlayApi::new(auth_mgr);
+async fn handle_download(args: DownloadArgs, proxy: &http::ProxyConfig) -> Result<()> {
+    let auth_mgr = auth::AuthManager::new(None, None, proxy)?;
+    let play_client = api::GooglePlayApi::new(auth_mgr, proxy)?;
 
     let resolved = play_client
         .resolve_version(&args.package_name, args.requested_version())
@@ -217,7 +223,7 @@ async fn handle_download(args: DownloadArgs) -> Result<()> {
         .acquire_and_deliver(&args.package_name, resolved.version_code, 1)
         .await?;
 
-    let downloader = downloader::Downloader::new();
+    let downloader = downloader::Downloader::new(proxy)?;
     let is_split = !delivery.split_files.is_empty();
 
     // Clean version string for filesystem
@@ -319,7 +325,7 @@ async fn handle_download(args: DownloadArgs) -> Result<()> {
     Ok(())
 }
 
-async fn handle_install(args: InstallArgs) -> Result<()> {
+async fn handle_install(args: InstallArgs, proxy: &http::ProxyConfig) -> Result<()> {
     let target_path = Path::new(&args.target);
 
     // 1. Local .apk / .xapk file
@@ -383,8 +389,8 @@ async fn handle_install(args: InstallArgs) -> Result<()> {
         .cyan()
     );
 
-    let auth_mgr = auth::AuthManager::default();
-    let play_client = api::GooglePlayApi::new(auth_mgr);
+    let auth_mgr = auth::AuthManager::new(None, None, proxy)?;
+    let play_client = api::GooglePlayApi::new(auth_mgr, proxy)?;
 
     let resolved = play_client
         .resolve_version(&args.target, args.requested_version())
@@ -405,7 +411,7 @@ async fn handle_install(args: InstallArgs) -> Result<()> {
         .acquire_and_deliver(&args.target, resolved.version_code, 1)
         .await?;
 
-    let downloader = downloader::Downloader::new();
+    let downloader = downloader::Downloader::new(proxy)?;
     let is_split = !delivery.split_files.is_empty();
     let ver_tag = resolved.version_name.replace(['/', '\\', ' '], "_");
 
@@ -579,8 +585,8 @@ fn inspect_and_unpack_bundle(
     Ok(None)
 }
 
-async fn handle_auth(args: cli::AuthArgs) -> Result<()> {
-    let auth_mgr = auth::AuthManager::default();
+async fn handle_auth(args: cli::AuthArgs, proxy: &http::ProxyConfig) -> Result<()> {
+    let auth_mgr = auth::AuthManager::new(None, None, proxy)?;
 
     match args.action {
         AuthAction::Status => {

@@ -1,3 +1,4 @@
+use crate::http::{build_client, ProxyConfig};
 use crate::models::{AppDelivery, PlayDownloadFile};
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
@@ -13,12 +14,9 @@ pub struct Downloader {
 }
 
 impl Downloader {
-    pub fn new() -> Self {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(300))
-            .build()
-            .unwrap_or_default();
-        Self { client }
+    pub fn new(proxy: &ProxyConfig) -> Result<Self> {
+        let client = build_client(Duration::from_secs(300), proxy)?;
+        Ok(Self { client })
     }
 
     /// Download all files in an AppDelivery payload into the target directory
@@ -93,5 +91,52 @@ impl Downloader {
 
         file.flush().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::test_support::{env_lock, spawn_socks5_proxy, EnvGuard};
+    use crate::http::ProxyConfig;
+    use crate::models::DownloadFileType;
+
+    #[tokio::test]
+    async fn downloads_delivery_files_through_configured_socks5h_proxy() {
+        let _lock = env_lock().lock().await;
+        let _env = EnvGuard::clear_proxy_vars();
+
+        let (proxy_addr, proxy_task) = spawn_socks5_proxy(false, "PK\x03\x04mock-apk-bytes").await;
+        let proxy = ProxyConfig::from_optional(Some(&format!("socks5h://{}", proxy_addr))).unwrap();
+        let downloader = Downloader::new(&proxy).unwrap();
+
+        let delivery = AppDelivery {
+            package_name: "com.example.app".to_string(),
+            version_code: 42,
+            base_file: PlayDownloadFile {
+                name: "base.apk".to_string(),
+                file_type: DownloadFileType::BaseApk,
+                download_url: "http://apk-cdn.invalid/base.apk".to_string(),
+                size_bytes: 18,
+                sha1: None,
+                sha256: None,
+            },
+            split_files: vec![],
+            total_size: 18,
+        };
+
+        let out_dir = tempfile::tempdir().unwrap();
+        let paths = downloader
+            .download_delivery(&delivery, out_dir.path())
+            .await
+            .expect("download through SOCKS5h proxy should succeed");
+
+        assert_eq!(paths.len(), 1);
+        let bytes = std::fs::read(&paths[0]).unwrap();
+        assert_eq!(bytes, b"PK\x03\x04mock-apk-bytes");
+
+        let observed = proxy_task.await.unwrap();
+        assert_eq!(observed.atyp, 0x03);
+        assert_eq!(observed.dest, "apk-cdn.invalid");
     }
 }

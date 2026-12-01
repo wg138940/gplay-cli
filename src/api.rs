@@ -1,4 +1,5 @@
 use crate::auth::AuthManager;
+use crate::http::{build_client, ProxyConfig};
 use crate::models::{
     AppDelivery, AppInfo, AuthSession, DownloadFileType, PlayDownloadFile, VersionReport,
 };
@@ -22,18 +23,18 @@ pub struct ResolvedVersion {
 pub struct GooglePlayApi {
     client: Client,
     auth_manager: AuthManager,
+    exodus_api: ExodusApi,
 }
 
 impl GooglePlayApi {
-    pub fn new(auth_manager: AuthManager) -> Self {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(45))
-            .build()
-            .unwrap_or_default();
-        Self {
+    pub fn new(auth_manager: AuthManager, proxy: &ProxyConfig) -> Result<Self> {
+        let client = build_client(Duration::from_secs(45), proxy)?;
+        let exodus_api = ExodusApi::new(proxy)?;
+        Ok(Self {
             client,
             auth_manager,
-        }
+            exodus_api,
+        })
     }
 
     fn build_headers(session: &AuthSession) -> Result<HeaderMap> {
@@ -542,8 +543,8 @@ impl GooglePlayApi {
         }
 
         // 3. Search historical versions in Exodus Privacy
-        let exodus_api = ExodusApi::new();
-        let history = exodus_api
+        let history = self
+            .exodus_api
             .fetch_versions(package_name)
             .await
             .unwrap_or_default();
@@ -998,14 +999,11 @@ pub struct ExodusApi {
 }
 
 impl ExodusApi {
-    pub fn new() -> Self {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_default();
+    pub fn new(proxy: &ProxyConfig) -> Result<Self> {
+        let client = build_client(Duration::from_secs(30), proxy)?;
         let api_key =
             std::env::var("EXODUS_API_KEY").unwrap_or_else(|_| DEFAULT_EXODUS_API_KEY.to_string());
-        Self { client, api_key }
+        Ok(Self { client, api_key })
     }
 
     /// Search for historical version reports by package name
@@ -1071,5 +1069,79 @@ impl ExodusApi {
 
         reports.sort_by(|a, b| b.version_code.cmp(&a.version_code));
         Ok(reports)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::test_support::{env_lock, spawn_http_connect_proxy, EnvGuard};
+    use crate::http::ProxyConfig;
+
+    #[tokio::test]
+    async fn exodus_api_routes_requests_through_configured_proxy() {
+        let _lock = env_lock().lock().await;
+        let _env = EnvGuard::clear_proxy_vars();
+
+        let (proxy_addr, proxy_task) = spawn_http_connect_proxy().await;
+        let proxy = ProxyConfig::from_optional(Some(&format!("http://{}", proxy_addr))).unwrap();
+        let exodus = ExodusApi::new(&proxy).unwrap();
+
+        let _ = exodus.fetch_versions("org.thoughtcrime.securesms").await;
+
+        let raw_req = tokio::time::timeout(Duration::from_secs(2), proxy_task)
+            .await
+            .expect("timed out waiting for ExodusApi CONNECT on proxy")
+            .unwrap();
+        assert!(
+            raw_req.starts_with("CONNECT reports.exodus-privacy.eu.org:443 HTTP/1.1"),
+            "expected ExodusApi HTTPS CONNECT through proxy, got:\n{}",
+            raw_req
+        );
+    }
+
+    #[tokio::test]
+    async fn google_play_api_and_internal_exodus_route_through_configured_proxy() {
+        let _lock = env_lock().lock().await;
+        let _env = EnvGuard::clear_proxy_vars();
+
+        let (proxy_addr, proxy_task) = spawn_http_connect_proxy().await;
+        let proxy = ProxyConfig::from_optional(Some(&format!("http://{}", proxy_addr))).unwrap();
+        let auth_mgr = AuthManager::new(None, None, &proxy).unwrap();
+        let play_api = GooglePlayApi::new(auth_mgr, &proxy).unwrap();
+
+        let _ = play_api.search_web_scraper("telegram").await;
+
+        let raw_req = tokio::time::timeout(Duration::from_secs(2), proxy_task)
+            .await
+            .expect("timed out waiting for GooglePlayApi CONNECT on proxy")
+            .unwrap();
+        assert!(
+            raw_req.starts_with("CONNECT play.google.com:443 HTTP/1.1"),
+            "expected GooglePlayApi HTTPS CONNECT through proxy, got:\n{}",
+            raw_req
+        );
+
+        // Also verify GooglePlayApi's internal ExodusApi uses the same proxy
+        let (exodus_proxy_addr, exodus_proxy_task) = spawn_http_connect_proxy().await;
+        let exodus_proxy =
+            ProxyConfig::from_optional(Some(&format!("http://{}", exodus_proxy_addr))).unwrap();
+        let auth_mgr2 = AuthManager::new(None, None, &exodus_proxy).unwrap();
+        let play_api2 = GooglePlayApi::new(auth_mgr2, &exodus_proxy).unwrap();
+
+        let _ = play_api2
+            .exodus_api
+            .fetch_versions("org.thoughtcrime.securesms")
+            .await;
+
+        let exodus_req = tokio::time::timeout(Duration::from_secs(2), exodus_proxy_task)
+            .await
+            .expect("timed out waiting for internal ExodusApi CONNECT on proxy")
+            .unwrap();
+        assert!(
+            exodus_req.starts_with("CONNECT reports.exodus-privacy.eu.org:443 HTTP/1.1"),
+            "expected internal ExodusApi HTTPS CONNECT through proxy, got:\n{}",
+            exodus_req
+        );
     }
 }

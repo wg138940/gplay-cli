@@ -1,4 +1,5 @@
 use crate::device::DeviceManager;
+use crate::http::{build_client, ProxyConfig};
 use crate::models::{AuthSession, DeviceProfile};
 use anyhow::{Context, Result};
 use reqwest::Client;
@@ -19,24 +20,19 @@ pub struct AuthManager {
     custom_dispenser: Option<String>,
 }
 
-impl Default for AuthManager {
-    fn default() -> Self {
-        Self::new(None, None)
-    }
-}
-
 impl AuthManager {
-    pub fn new(device: Option<DeviceProfile>, custom_dispenser: Option<String>) -> Self {
-        let client = Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .unwrap_or_default();
+    pub fn new(
+        device: Option<DeviceProfile>,
+        custom_dispenser: Option<String>,
+        proxy: &ProxyConfig,
+    ) -> Result<Self> {
+        let client = build_client(std::time::Duration::from_secs(30), proxy)?;
         let device = device.unwrap_or_else(DeviceManager::pixel_7a);
-        Self {
+        Ok(Self {
             client,
             device,
             custom_dispenser,
-        }
+        })
     }
 
     /// Path to the local session file: ~/.config/gplay-cli/session.json
@@ -1028,5 +1024,41 @@ impl AuthManager {
         }
 
         (tos_token, cookie)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::test_support::{env_lock, spawn_http_proxy_with_status, EnvGuard};
+    use crate::http::ProxyConfig;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn dispenser_requests_route_through_configured_proxy() {
+        let _lock = env_lock().lock().await;
+        let _env = EnvGuard::clear_proxy_vars();
+
+        let (proxy_addr, proxy_task) =
+            spawn_http_proxy_with_status("503 Service Unavailable", b"dispenser unavailable").await;
+        let proxy = ProxyConfig::from_optional(Some(&format!("http://{}", proxy_addr))).unwrap();
+        let auth_mgr = AuthManager::new(
+            None,
+            Some("http://dispenser.invalid/api/auth".to_string()),
+            &proxy,
+        )
+        .unwrap();
+
+        let _ = auth_mgr.dispense_new_session().await;
+
+        let raw_req = tokio::time::timeout(Duration::from_secs(2), proxy_task)
+            .await
+            .expect("timed out waiting for dispenser request on proxy")
+            .unwrap();
+        assert!(
+            raw_req.starts_with("POST http://dispenser.invalid/api/auth HTTP/1.1"),
+            "expected dispenser POST via proxy, got:\n{}",
+            raw_req
+        );
     }
 }

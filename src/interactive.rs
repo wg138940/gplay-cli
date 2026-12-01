@@ -3,12 +3,13 @@ use crate::api::{ExodusApi, GooglePlayApi};
 use crate::apks::ApksBundler;
 use crate::auth::AuthManager;
 use crate::downloader::Downloader;
+use crate::http::ProxyConfig;
 use anyhow::Result;
 use colored::*;
 use inquire::{Select, Text};
 use std::path::PathBuf;
 
-pub async fn run_interactive() -> Result<()> {
+pub async fn run_interactive(proxy: &ProxyConfig) -> Result<()> {
     println!(
         "{}",
         "=================================================="
@@ -29,8 +30,8 @@ pub async fn run_interactive() -> Result<()> {
     );
     println!();
 
-    let auth_mgr = AuthManager::default();
-    let play_client = GooglePlayApi::new(auth_mgr);
+    let auth_mgr = AuthManager::new(None, None, proxy)?;
+    let play_client = GooglePlayApi::new(auth_mgr, proxy)?;
 
     // 1. Search Query
     let query = Text::new("Search app on Google Play:")
@@ -113,7 +114,7 @@ pub async fn run_interactive() -> Result<()> {
         "{}",
         "📦 Fetching historical versions from public registry...".blue()
     );
-    let exodus_api = ExodusApi::new();
+    let exodus_api = ExodusApi::new(proxy)?;
     let versions_result = exodus_api.fetch_versions(&selected_app.package_name).await;
 
     let mut version_options = Vec::new();
@@ -186,7 +187,7 @@ pub async fn run_interactive() -> Result<()> {
         .await?;
 
     let is_split = !delivery.split_files.is_empty();
-    let downloader = Downloader::new();
+    let downloader = Downloader::new(proxy)?;
     let ver_tag = version_label.replace(['/', '\\', ' '], "_");
 
     if is_split {

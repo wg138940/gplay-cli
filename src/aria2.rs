@@ -166,7 +166,9 @@ impl Aria2Rpc {
                 return Err(anyhow::anyhow!(
                     "aria2 rejected task for {}: {}",
                     t.out,
-                    err.get("message").and_then(Value::as_str).unwrap_or("unknown error")
+                    err.get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown error")
                 ));
             }
             let gid = value
@@ -215,7 +217,10 @@ mod tests {
 
     #[test]
     fn splits_go_into_app_folder() {
-        let d = delivery(vec![file("com.example_7_config.arm64.apk", "https://cdn/s1")]);
+        let d = delivery(vec![file(
+            "com.example_7_config.arm64.apk",
+            "https://cdn/s1",
+        )]);
         let tasks = build_tasks(&d, Path::new("/out"), "1.0");
         assert_eq!(tasks.len(), 2);
         assert_eq!(tasks[1].url, "https://cdn/s1");

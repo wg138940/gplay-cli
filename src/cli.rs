@@ -228,7 +228,10 @@ mod tests {
     }
 
     fn download_args(argv: &[&str]) -> DownloadArgs {
-        match Cli::try_parse_from(argv).expect("expected download to parse").command {
+        match Cli::try_parse_from(argv)
+            .expect("expected download to parse")
+            .command
+        {
             Some(Commands::Download(a)) => a,
             other => panic!("expected download command, got {:?}", other),
         }
@@ -237,7 +240,10 @@ mod tests {
     #[test]
     fn parses_aria2_rpc_with_default_endpoint() {
         let a = download_args(&["gplay-cli", "download", "com.example", "--aria2-rpc"]);
-        assert_eq!(a.aria2_rpc.as_deref(), Some("http://localhost:6800/jsonrpc"));
+        assert_eq!(
+            a.aria2_rpc.as_deref(),
+            Some("http://localhost:6800/jsonrpc")
+        );
         assert_eq!(a.aria2_input, None);
     }
 

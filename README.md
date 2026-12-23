@@ -123,6 +123,28 @@ gplay-cli download org.thoughtcrime.securesms 173301
 gplay-cli download org.thoughtcrime.securesms 8.22.2 -o ./my_folder
 ```
 
+#### 🧲 Hand Off Downloads to aria2
+Instead of downloading itself, `gplay-cli download` can pass the Google Play URLs to [aria2](https://aria2.github.io/). Google Play download URLs expire after a while, so start aria2 soon after exporting.
+
+```bash
+# Write an aria2 input file, then run it
+gplay-cli download org.thoughtcrime.securesms --aria2-input signal.txt
+aria2c -i signal.txt
+
+# Or pipe it straight in
+gplay-cli download org.thoughtcrime.securesms --aria2-input - | aria2c -i -
+
+# Add tasks to a running aria2 (default endpoint http://localhost:6800/jsonrpc)
+gplay-cli download org.thoughtcrime.securesms --aria2-rpc
+gplay-cli download org.thoughtcrime.securesms --aria2-rpc http://nas:6800/jsonrpc --aria2-secret <TOKEN> -o /downloads
+```
+
+- Files use the same layout as a normal download: a standalone APK becomes `<pkg>_<ver>.apk`, and split APKs go into `<pkg>_<ver>/`. No `.apks` bundle is created; install a split folder with `gplay-cli install <folder>`.
+- A relative `-o` is turned into an absolute path on this machine. For a remote aria2, pass an absolute `-o` that exists on that host.
+- The RPC secret can also come from the `ARIA2_SECRET` environment variable. The RPC request itself never goes through `--proxy`.
+- An `http://` or `https://` `--proxy` is forwarded to aria2 as `all-proxy`. aria2 has no SOCKS support, so a SOCKS proxy is not forwarded.
+- A standalone delivery that is really an XAPK/APKS archive is saved as-is under the `.apk` name; the built-in downloader would unpack it.
+
 #### 📲 Direct Install via ADB
 Download from Google Play or pass a local file to install directly onto a connected Android device:
 ```bash

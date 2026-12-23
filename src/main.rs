@@ -1,6 +1,7 @@
 mod adb;
 mod api;
 mod apks;
+mod aria2;
 mod auth;
 mod cli;
 mod device;
@@ -208,26 +209,34 @@ async fn handle_download(args: DownloadArgs, proxy: &http::ProxyConfig) -> Resul
         .resolve_version(&args.package_name, args.requested_version())
         .await?;
 
-    println!(
-        "{}",
-        format!(
-            "🚀 Requesting delivery for {} (version: {}, code: {})...",
-            args.package_name.bold(),
-            resolved.version_name.green().bold(),
-            resolved.version_code.to_string().yellow()
-        )
-        .cyan()
-    );
+    let handoff = args.aria2_input.is_some() || args.aria2_rpc.is_some();
+    let request_msg = format!(
+        "🚀 Requesting delivery for {} (version: {}, code: {})...",
+        args.package_name.bold(),
+        resolved.version_name.green().bold(),
+        resolved.version_code.to_string().yellow()
+    )
+    .cyan();
+    // Keep stdout clean when the aria2 input file is written to stdout.
+    if handoff {
+        eprintln!("{}", request_msg);
+    } else {
+        println!("{}", request_msg);
+    }
 
     let delivery = play_client
         .acquire_and_deliver(&args.package_name, resolved.version_code, 1)
         .await?;
 
-    let downloader = downloader::Downloader::new(proxy)?;
-    let is_split = !delivery.split_files.is_empty();
-
     // Clean version string for filesystem
     let ver_tag = resolved.version_name.replace(['/', '\\', ' '], "_");
+
+    if handoff {
+        return handoff_to_aria2(&args, &delivery, &ver_tag, proxy).await;
+    }
+
+    let downloader = downloader::Downloader::new(proxy)?;
+    let is_split = !delivery.split_files.is_empty();
 
     if is_split {
         println!(
@@ -320,6 +329,74 @@ async fn handle_download(args: DownloadArgs, proxy: &http::ProxyConfig) -> Resul
                 );
             }
         }
+    }
+
+    Ok(())
+}
+
+async fn handoff_to_aria2(
+    args: &DownloadArgs,
+    delivery: &models::AppDelivery,
+    ver_tag: &str,
+    proxy: &http::ProxyConfig,
+) -> Result<()> {
+    let output_dir = aria2::absolute_dir(&args.output_dir);
+    let tasks = aria2::build_tasks(delivery, &output_dir, ver_tag);
+
+    let all_proxy = match aria2::forwardable_proxy(proxy.url()) {
+        Ok(p) => p,
+        Err(reason) => {
+            eprintln!("{}", format!("⚠  {}", reason).yellow());
+            None
+        }
+    };
+
+    eprintln!(
+        "Files: {} ({:.2} MB total). Google Play download URLs expire, so start aria2 soon.",
+        tasks.len(),
+        delivery.total_size as f64 / (1024.0 * 1024.0)
+    );
+
+    if let Some(ref path) = args.aria2_input {
+        let content = aria2::render_input_file(&tasks, all_proxy.as_deref());
+        if path.as_os_str() == "-" {
+            print!("{}", content);
+        } else {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, content)?;
+            eprintln!(
+                "{}",
+                format!("📝 aria2 input file written: {}", path.display())
+                    .green()
+                    .bold()
+            );
+            eprintln!("   Run: aria2c -i \"{}\"", path.display());
+        }
+    } else if let Some(ref endpoint) = args.aria2_rpc {
+        let secret = args
+            .aria2_secret
+            .clone()
+            .or_else(|| std::env::var("ARIA2_SECRET").ok());
+        let rpc = aria2::Aria2Rpc::new(endpoint, secret)?;
+        let gids = rpc.add_tasks(&tasks, all_proxy.as_deref()).await?;
+        for (t, gid) in tasks.iter().zip(&gids) {
+            eprintln!("  {} {} -> {}", gid.yellow(), t.out, t.dir);
+        }
+        eprintln!(
+            "{}",
+            format!("✅ Added {} task(s) to aria2 at {}", gids.len(), endpoint)
+                .green()
+                .bold()
+        );
+    }
+
+    if !delivery.split_files.is_empty() {
+        eprintln!(
+            "💡 Split APKs are not bundled in aria2 mode. Install the folder with: gplay-cli install \"{}\"",
+            tasks[0].dir
+        );
     }
 
     Ok(())

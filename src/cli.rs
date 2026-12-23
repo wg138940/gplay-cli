@@ -95,6 +95,24 @@ pub struct DownloadArgs {
     /// Do not create a .apks bundle archive for split APKs
     #[arg(long)]
     pub no_bundle: bool,
+
+    /// Do not download; write an aria2 input file instead (use `-` for stdout).
+    /// Run it with `aria2c -i <FILE>`. Google Play URLs expire, so start soon.
+    #[arg(long, value_name = "FILE", conflicts_with = "aria2_rpc")]
+    pub aria2_input: Option<PathBuf>,
+
+    /// Do not download; submit the files to a running aria2 over JSON-RPC
+    #[arg(
+        long,
+        value_name = "URL",
+        num_args = 0..=1,
+        default_missing_value = "http://localhost:6800/jsonrpc"
+    )]
+    pub aria2_rpc: Option<String>,
+
+    /// aria2 RPC secret (--rpc-secret). Falls back to the ARIA2_SECRET env var
+    #[arg(long, value_name = "TOKEN", requires = "aria2_rpc")]
+    pub aria2_secret: Option<String>,
 }
 
 impl DownloadArgs {
@@ -207,6 +225,53 @@ mod tests {
         assert_eq!(cli.proxy, None);
         assert_eq!(cli.ca_cert, None);
         assert!(!cli.insecure);
+    }
+
+    fn download_args(argv: &[&str]) -> DownloadArgs {
+        match Cli::try_parse_from(argv).expect("expected download to parse").command {
+            Some(Commands::Download(a)) => a,
+            other => panic!("expected download command, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_aria2_rpc_with_default_endpoint() {
+        let a = download_args(&["gplay-cli", "download", "com.example", "--aria2-rpc"]);
+        assert_eq!(a.aria2_rpc.as_deref(), Some("http://localhost:6800/jsonrpc"));
+        assert_eq!(a.aria2_input, None);
+    }
+
+    #[test]
+    fn parses_aria2_rpc_with_custom_endpoint_and_secret() {
+        let a = download_args(&[
+            "gplay-cli",
+            "download",
+            "com.example",
+            "1.0",
+            "--aria2-rpc",
+            "http://nas:6800/jsonrpc",
+            "--aria2-secret",
+            "tok",
+        ]);
+        assert_eq!(a.requested_version(), Some("1.0"));
+        assert_eq!(a.aria2_rpc.as_deref(), Some("http://nas:6800/jsonrpc"));
+        assert_eq!(a.aria2_secret.as_deref(), Some("tok"));
+    }
+
+    #[test]
+    fn parses_aria2_input_and_rejects_combination_with_rpc() {
+        let a = download_args(&["gplay-cli", "download", "com.example", "--aria2-input", "-"]);
+        assert_eq!(a.aria2_input, Some(PathBuf::from("-")));
+
+        assert!(Cli::try_parse_from([
+            "gplay-cli",
+            "download",
+            "com.example",
+            "--aria2-input",
+            "x.txt",
+            "--aria2-rpc",
+        ])
+        .is_err());
     }
 
     #[test]
